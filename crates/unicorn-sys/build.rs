@@ -379,17 +379,25 @@ fn main() {
     // hermetic build system (e.g. Bazel + rules_foreign_cc/cc_library) supply
     // libunicorn as a declared input instead of compiling it inside the cargo
     // build-script sandbox. Plain `cargo build` is unaffected (env var unset).
+    //
+    // When UNICORN_LINK_VIA_DEPS is also set, the build system links libunicorn
+    // itself (e.g. via a Bazel cc deps edge / CcInfo), so we emit only the
+    // search path and the system libs unicorn needs — NOT -lunicorn — to avoid
+    // a duplicate, dynamically-resolved -lunicorn that the toolchain can't find.
     if let Ok(lib_dir) = env::var("UNICORN_LIB_DIR") {
         println!("cargo:rustc-link-search=native={lib_dir}");
-        if cfg!(feature = "dynamic_linkage") {
-            if cc::Build::new().get_compiler().is_like_msvc() {
-                println!("cargo:rustc-link-lib=dylib=unicorn-import");
+        let link_via_deps = env::var("UNICORN_LINK_VIA_DEPS").is_ok();
+        if !link_via_deps {
+            if cfg!(feature = "dynamic_linkage") {
+                if cc::Build::new().get_compiler().is_like_msvc() {
+                    println!("cargo:rustc-link-lib=dylib=unicorn-import");
+                } else {
+                    println!("cargo:rustc-link-lib=dylib=unicorn");
+                }
             } else {
-                println!("cargo:rustc-link-lib=dylib=unicorn");
+                println!("cargo:rustc-link-arg=-Wl,-allow-multiple-definition");
+                println!("cargo:rustc-link-lib=static=unicorn");
             }
-        } else {
-            println!("cargo:rustc-link-arg=-Wl,-allow-multiple-definition");
-            println!("cargo:rustc-link-lib=static=unicorn");
         }
         if !cc::Build::new().get_compiler().is_like_msvc() {
             println!("cargo:rustc-link-lib=pthread");
