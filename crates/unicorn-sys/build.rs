@@ -317,6 +317,17 @@ impl ParseCallbacks for Renamer {
 }
 
 fn generate_bindings() {
+    let bindings_rs = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("bindings.rs");
+
+    // Bazel / no-libclang escape hatch: if UNICORN_BINDINGS_FILE is set, copy
+    // the pre-generated bindings instead of running bindgen. This avoids needing
+    // libclang in a hermetic build sandbox. Plain `cargo build` is unaffected.
+    if let Ok(prebuilt) = env::var("UNICORN_BINDINGS_FILE") {
+        std::fs::copy(&prebuilt, &bindings_rs)
+            .unwrap_or_else(|e| panic!("Failed to copy UNICORN_BINDINGS_FILE {prebuilt}: {e}"));
+        return;
+    }
+
     let header_path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("unicorn/include/unicorn/unicorn.h");
 
@@ -345,7 +356,6 @@ fn generate_bindings() {
         .generate()
         .expect("Failed to generate bindings");
 
-    let bindings_rs = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("bindings.rs");
     bindings
         .write_to_file(&bindings_rs)
         .unwrap_or_else(|_| panic!("Failed to write bindings into path: {bindings_rs:?}"));
@@ -355,6 +365,31 @@ fn main() {
     watch_source_files();
 
     generate_bindings();
+
+    // Bazel / prebuilt-lib escape hatch: if UNICORN_LIB_DIR is set, link the
+    // prebuilt libunicorn from there and skip both pkg-config probing and the
+    // cmake compile of the (very large, QEMU-derived) C source. This lets a
+    // hermetic build system (e.g. Bazel + rules_foreign_cc/cc_library) supply
+    // libunicorn as a declared input instead of compiling it inside the cargo
+    // build-script sandbox. Plain `cargo build` is unaffected (env var unset).
+    if let Ok(lib_dir) = env::var("UNICORN_LIB_DIR") {
+        println!("cargo:rustc-link-search=native={lib_dir}");
+        if cfg!(feature = "dynamic_linkage") {
+            if cc::Build::new().get_compiler().is_like_msvc() {
+                println!("cargo:rustc-link-lib=dylib=unicorn-import");
+            } else {
+                println!("cargo:rustc-link-lib=dylib=unicorn");
+            }
+        } else {
+            println!("cargo:rustc-link-arg=-Wl,-allow-multiple-definition");
+            println!("cargo:rustc-link-lib=static=unicorn");
+        }
+        if !cc::Build::new().get_compiler().is_like_msvc() {
+            println!("cargo:rustc-link-lib=pthread");
+            println!("cargo:rustc-link-lib=m");
+        }
+        return;
+    }
 
     match pkg_config::Config::new()
         .atleast_version("2")
