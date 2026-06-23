@@ -328,8 +328,15 @@ fn generate_bindings() {
         return;
     }
 
-    let header_path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("unicorn/include/unicorn/unicorn.h");
+    let header_path = if let Ok(include_dir) = env::var("UNICORN_INCLUDE_DIR") {
+        // Bazel escape hatch: run bindgen against a header dir supplied by the
+        // build system (e.g. the include/ output of a prebuilt libunicorn),
+        // rather than the crate-relative C source tree (which a hermetic build
+        // system may not ship to the build-script sandbox).
+        PathBuf::from(include_dir).join("unicorn/unicorn.h")
+    } else {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("unicorn/include/unicorn/unicorn.h")
+    };
 
     let bitflag_enums = [
         "uc_hook_type",
